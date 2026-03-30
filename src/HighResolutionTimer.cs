@@ -35,10 +35,7 @@ namespace Haukcode.HighResolutionTimer
             this.timer.Dispose();
         }
 
-        /// <summary>
-        /// Set the frequency of the timer in milliseconds. For example 25 ms would generate a 40 Hz timer (1000/25=40)
-        /// </summary>
-        /// <param name="periodMS">Period in MS</param>
+        /// <inheritdoc />
         public void SetPeriod(double periodMS)
         {
             if (periodMS < 1 || periodMS > TimeSpan.FromMinutes(15).TotalMilliseconds)
@@ -47,19 +44,19 @@ namespace Haukcode.HighResolutionTimer
             this.timer.SetPeriod(periodMS);
         }
 
+        /// <inheritdoc />
         public void Start()
         {
             this.timer.Start();
         }
 
+        /// <inheritdoc />
         public void Stop()
         {
             this.timer.Stop();
         }
 
-        /// <summary>
-        /// Wait for the next trigger
-        /// </summary>
+        /// <inheritdoc />
         public void WaitForTrigger()
         {
             this.timer.WaitForTrigger();

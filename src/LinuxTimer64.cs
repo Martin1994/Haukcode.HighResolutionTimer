@@ -1,20 +1,20 @@
 ﻿using System;
-using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace Haukcode.HighResolutionTimer
 {
-    internal class LinuxTimer64 : ITimer, IDisposable
+    internal abstract class LinuxTimer64Base<TTrigger> : IDisposable where TTrigger : struct, ITriggerPrimitive
     {
         private readonly int fileDescriptor;
         private readonly CancellationTokenSource cts = new CancellationTokenSource();
-        private readonly ManualResetEvent triggerEvent = new ManualResetEvent(false);
+        protected TTrigger trigger;
         private bool isRunning;
 
-        public LinuxTimer64()
+        protected LinuxTimer64Base(TTrigger trigger)
         {
+            this.trigger = trigger;
             this.fileDescriptor = Interop64.timerfd_create(Interop64.ClockIds.CLOCK_MONOTONIC, 0);
 
             if (this.fileDescriptor == -1)
@@ -23,15 +23,35 @@ namespace Haukcode.HighResolutionTimer
             ThreadPool.QueueUserWorkItem(Scheduler);
         }
 
-        public void WaitForTrigger()
-        {
-            this.triggerEvent.WaitOne();
-            this.triggerEvent.Reset();
-        }
-
+        /// <inheritdoc />
         public void SetPeriod(double periodMS)
         {
             SetFrequency((uint)(periodMS * 1_000));
+        }
+
+        /// <inheritdoc />
+        public void Start()
+        {
+            this.isRunning = true;
+        }
+
+        /// <inheritdoc />
+        public void Stop()
+        {
+            this.isRunning = false;
+        }
+
+        /// <inheritdoc />
+        public void WaitForTrigger()
+        {
+            this.trigger.Wait();
+        }
+
+        /// <inheritdoc />
+        public void Dispose()
+        {
+            this.cts.Cancel();
+            this.trigger.Signal();
         }
 
         private void Scheduler(object state)
@@ -41,7 +61,7 @@ namespace Haukcode.HighResolutionTimer
                 Wait();
 
                 if (this.isRunning)
-                    this.triggerEvent.Set();
+                    this.trigger.Signal();
             }
 
             Interop64.close(this.fileDescriptor);
@@ -78,7 +98,7 @@ namespace Haukcode.HighResolutionTimer
             try
             {
                 IntPtr pointer = handle.AddrOfPinnedObject();
-                
+
                 long ret = Interop64.read(this.fileDescriptor, pointer, 8);
                 // ret = bytes read
                 if (ret < 0)
@@ -93,23 +113,27 @@ namespace Haukcode.HighResolutionTimer
                 handle.Free();
             }
         }
+    }
 
-        public void Dispose()
+    internal sealed class LinuxTimer64 : LinuxTimer64Base<ManualResetEventTrigger>, ITimer
+    {
+        public LinuxTimer64()
+            : base(ManualResetEventTrigger.Create())
         {
-            this.cts.Cancel();
+        }
+    }
 
-            // Release trigger
-            this.triggerEvent.Set();
+    internal sealed class AsyncLinuxTimer64 : LinuxTimer64Base<TaskCompletionSourceTrigger>, IAsyncTimer
+    {
+        public AsyncLinuxTimer64()
+            : base(TaskCompletionSourceTrigger.Create())
+        {
         }
 
-        public void Start()
+        /// <inheritdoc />
+        public Task WaitForTriggerAsync()
         {
-            this.isRunning = true;
-        }
-
-        public void Stop()
-        {
-            this.isRunning = false;
+            return this.trigger.WaitAsync();
         }
     }
 }

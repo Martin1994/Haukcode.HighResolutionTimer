@@ -1,37 +1,59 @@
 ﻿using System;
-using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace Haukcode.HighResolutionTimer
 {
-    internal class LinuxTimer : ITimer, IDisposable
+    internal abstract class LinuxTimerBase<TTrigger> : IDisposable where TTrigger : struct, ITriggerPrimitive
     {
         private readonly int fileDescriptor;
         private readonly CancellationTokenSource cts = new CancellationTokenSource();
-        private readonly ManualResetEvent triggerEvent = new ManualResetEvent(false);
+        protected TTrigger trigger;
         private bool isRunning;
 
-        public LinuxTimer()
+        protected LinuxTimerBase(TTrigger trigger)
         {
+            this.trigger = trigger;
             this.fileDescriptor = Interop.timerfd_create(Interop.ClockIds.CLOCK_MONOTONIC, 0);
 
             if (this.fileDescriptor == -1)
+            {
                 throw new Exception($"Unable to create timer, errno = {Marshal.GetLastWin32Error()}");
+            }
 
             ThreadPool.QueueUserWorkItem(Scheduler);
         }
 
-        public void WaitForTrigger()
-        {
-            this.triggerEvent.WaitOne();
-            this.triggerEvent.Reset();
-        }
-
+        /// <inheritdoc />
         public void SetPeriod(double periodMS)
         {
             SetFrequency((uint)(periodMS * 1_000));
+        }
+
+        /// <inheritdoc />
+        public void Start()
+        {
+            this.isRunning = true;
+        }
+
+        /// <inheritdoc />
+        public void Stop()
+        {
+            this.isRunning = false;
+        }
+
+        /// <inheritdoc />
+        public void WaitForTrigger()
+        {
+            this.trigger.Wait();
+        }
+
+        /// <inheritdoc />
+        public void Dispose()
+        {
+            this.cts.Cancel();
+            this.trigger.Signal();
         }
 
         private void Scheduler(object state)
@@ -41,7 +63,7 @@ namespace Haukcode.HighResolutionTimer
                 Wait();
 
                 if (this.isRunning)
-                    this.triggerEvent.Set();
+                    this.trigger.Signal();
             }
 
             Interop.close(this.fileDescriptor);
@@ -87,23 +109,27 @@ namespace Haukcode.HighResolutionTimer
 
             return missed;
         }
+    }
 
-        public void Dispose()
+    internal sealed class LinuxTimer : LinuxTimerBase<ManualResetEventTrigger>, ITimer
+    {
+        public LinuxTimer()
+            : base(ManualResetEventTrigger.Create())
         {
-            this.cts.Cancel();
+        }
+    }
 
-            // Release trigger
-            this.triggerEvent.Set();
+    internal sealed class AsyncLinuxTimer : LinuxTimerBase<TaskCompletionSourceTrigger>, IAsyncTimer
+    {
+        public AsyncLinuxTimer()
+            : base(TaskCompletionSourceTrigger.Create())
+        {
         }
 
-        public void Start()
+        /// <inheritdoc />
+        public Task WaitForTriggerAsync()
         {
-            this.isRunning = true;
-        }
-
-        public void Stop()
-        {
-            this.isRunning = false;
+            return this.trigger.WaitAsync();
         }
     }
 }

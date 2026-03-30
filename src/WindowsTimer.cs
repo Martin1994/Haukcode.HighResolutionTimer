@@ -2,6 +2,7 @@ using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Haukcode.HighResolutionTimer
 {
@@ -10,7 +11,7 @@ namespace Haukcode.HighResolutionTimer
     /// Uses SetWaitableTimer with a 100ns-resolution due time and manual re-arm in a
     /// scheduler thread, matching the timerfd approach used on Linux.
     /// </summary>
-    internal class WindowsTimer : ITimer, IDisposable
+    internal abstract class WindowsTimerBase<TTrigger> : IDisposable where TTrigger : struct, ITriggerPrimitive
     {
         private bool disposed = false;
         private volatile bool schedulerHandleClosed = false;
@@ -18,11 +19,12 @@ namespace Haukcode.HighResolutionTimer
         private bool isRunning;
         private readonly IntPtr timerHandle;
         private readonly CancellationTokenSource cts = new CancellationTokenSource();
-        private readonly ManualResetEvent triggerEvent = new ManualResetEvent(false);
+        protected TTrigger trigger;
 
-        public WindowsTimer()
+        protected WindowsTimerBase(TTrigger trigger)
         {
-            // false = auto-reset: timer resets to non-signaled automatically after WaitForSingleObject returns
+            this.trigger = trigger;
+
             this.timerHandle = WindowsNativeMethods.CreateWaitableTimer(
                 IntPtr.Zero, false, IntPtr.Zero);
 
@@ -35,14 +37,41 @@ namespace Haukcode.HighResolutionTimer
             ThreadPool.QueueUserWorkItem(Scheduler);
         }
 
-        ~WindowsTimer()
+        ~WindowsTimerBase()
         {
             Dispose(false);
         }
 
+        /// <inheritdoc />
         public void SetPeriod(double periodMS)
         {
             this.periodMs = periodMS;
+        }
+
+        /// <inheritdoc />
+        public void Start()
+        {
+            CheckDisposed();
+            this.isRunning = true;
+        }
+
+        /// <inheritdoc />
+        public void Stop()
+        {
+            CheckDisposed();
+            this.isRunning = false;
+        }
+
+        /// <inheritdoc />
+        public void WaitForTrigger()
+        {
+            this.trigger.Wait();
+        }
+
+        /// <inheritdoc />
+        public void Dispose()
+        {
+            Dispose(true);
         }
 
         private void Scheduler(object state)
@@ -74,37 +103,19 @@ namespace Haukcode.HighResolutionTimer
                     break;
 
                 if (this.isRunning && !this.cts.IsCancellationRequested)
-                    this.triggerEvent.Set();
+                    this.trigger.Signal();
             }
 
             this.schedulerHandleClosed = true;
             WindowsNativeMethods.CloseHandle(this.timerHandle);
             this.cts.Dispose();
-            this.triggerEvent.Dispose();
-        }
-
-        public void Start()
-        {
-            CheckDisposed();
-            this.isRunning = true;
-        }
-
-        public void Stop()
-        {
-            CheckDisposed();
-            this.isRunning = false;
-        }
-
-        public void WaitForTrigger()
-        {
-            this.triggerEvent.WaitOne();
-            this.triggerEvent.Reset();
+            this.trigger.Dispose();
         }
 
         private void CheckDisposed()
         {
             if (this.disposed)
-                throw new ObjectDisposedException("WindowsTimer");
+                throw new ObjectDisposedException(GetType().Name);
         }
 
         private void Dispose(bool disposing)
@@ -131,10 +142,29 @@ namespace Haukcode.HighResolutionTimer
                 GC.SuppressFinalize(this);
             }
         }
+    }
 
-        public void Dispose()
+    /// <inheritdoc />
+    internal sealed class WindowsTimer : WindowsTimerBase<ManualResetEventTrigger>, ITimer
+    {
+        public WindowsTimer()
+            : base(ManualResetEventTrigger.Create())
         {
-            Dispose(true);
+        }
+    }
+
+    /// <inheritdoc />
+    internal sealed class AsyncWindowsTimer : WindowsTimerBase<TaskCompletionSourceTrigger>, IAsyncTimer
+    {
+        public AsyncWindowsTimer()
+            : base(TaskCompletionSourceTrigger.Create())
+        {
+        }
+
+        /// <inheritdoc />
+        public Task WaitForTriggerAsync()
+        {
+            return this.trigger.WaitAsync();
         }
     }
 
